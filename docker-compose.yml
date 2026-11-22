@@ -9,7 +9,13 @@ services:
       - "8000:8000"
     environment:
       JOB_OUT_DIR: /data/jobs
+      # 看门线程周期：只推进计时/状态，不扫 /proc
       JOB_MONITOR_INTERVAL: "0.2"
+      # 巡检线程周期：每轮最多遍历一次 /proc，汇总所有批次的进程清单
+      JOB_SCAN_INTERVAL: "0.2"
+      # 测试钩子：人为拉长一轮扫描耗时（默认 0），用于复现慢扫描；
+      # 可用 JOB_SCAN_DELAY=2.5 docker compose up 临时覆盖
+      JOB_SCAN_DELAY: "${JOB_SCAN_DELAY:-0}"
     volumes:
       - jobs-data:/data/jobs
     restart: unless-stopped

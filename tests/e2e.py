@@ -115,7 +115,12 @@ def test_b(base):
     t_resume = time.time()
     st, rj2 = api(base, "POST", "/api/jobs/%s/resume" % jid)
     check("B8 继续受理，恢复运行", st == 200 and rj2["state"] == "RUNNING")
+    # 续跑后清单先标待更新，等到续跑之后开始的有效采样再看进程
+    check("B8b 续跑后清单待更新直到新采样",
+          rj2["processes_pending"] and rj2["processes"] == [])
     _, run2 = api(base, "GET", "/api/jobs/" + jid)
+    if run2["processes_pending"]:
+        run2 = wait_for(base, jid, lambda b: not b["processes_pending"], 5)
     check("B9 原进程接着跑（PID 不变）",
           sorted(p["pid"] for p in run2["processes"]) == pids1,
           "before=%s after=%s" % (pids1, sorted(p["pid"] for p in run2["processes"])))

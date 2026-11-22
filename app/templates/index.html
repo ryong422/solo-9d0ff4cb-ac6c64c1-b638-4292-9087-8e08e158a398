@@ -27,12 +27,17 @@
   .bar { background: #e4e7eb; border-radius: 4px; height: 10px; width: 140px; overflow: hidden; display: inline-block; vertical-align: middle; }
   .bar > div { background: #2680c2; height: 100%; }
   .small { font-size: 12px; color: #52606d; }
+  .pending { color: #b45309; font-weight: 600; }
+  #inspector { margin: 10px 0; font-size: 13px; color: #334e68; background: #f5f7fa;
+               border: 1px solid #e4e7eb; border-radius: 8px; padding: 8px 12px; max-width: 980px; }
 </style>
 </head>
 <body>
 <h1>缩略图批作业台</h1>
 <p class="hint">值班流程：先「暂停」停住写盘（全部存活进程停住后才显示「已暂停」并停止计时）→ 核对进度 →「继续」让原进程按剩余时限接着跑。
-运行中或暂停确认中，时限一到即强杀整个进程组并报超时；作业结束后，迟到的暂停/继续不会改动结果。</p>
+运行中或暂停确认中，时限一到即强杀整个进程组并报超时；作业结束后，迟到的暂停/继续不会改动结果。
+进程清单由后台巡检统一扫描，每轮最多遍历一次 /proc，页面只读巡检发布的结果；批次启动/受理暂停/续跑后，
+在拿到操作之后开始的有效采样前，该批进程清单显示「待更新」。</p>
 
 <form id="create-form">
   <label>运行时限（秒）<input name="limit" type="number" step="1" min="1" max="3600" value="30"></label>
@@ -43,6 +48,7 @@
 </form>
 
 <div id="note"></div>
+<div id="inspector" class="small">巡检统计加载中…</div>
 
 <table>
   <thead>
@@ -50,11 +56,13 @@
   </thead>
   <tbody id="rows"></tbody>
 </table>
-<p class="small">每秒自动刷新。缩略图与日志输出在服务器 JOB_OUT_DIR/&lt;作业ID&gt;/ 下。</p>
+<p class="small">每秒自动刷新。进程清单由后台巡检统一扫描发布（每轮最多遍历一次 /proc），页面刷新不扫 /proc。
+缩略图与日志输出在服务器 JOB_OUT_DIR/&lt;作业ID&gt;/ 下。</p>
 
 <script>
 const rowsEl = document.getElementById('rows');
 const noteEl = document.getElementById('note');
+const inspectorEl = document.getElementById('inspector');
 let noteTimer = null;
 
 function showNote(text, ok) {
@@ -70,12 +78,37 @@ function fmtRemaining(j) {
   return j.remaining.toFixed(1) + 's';
 }
 
+function fmtProcesses(j) {
+  if (j.ended) return '—';
+  if (j.processes_pending) {
+    const old = j.processes_last_count ? '（上次 ' + j.processes_last_count + ' 个）' : '';
+    return '<span class="pending">待更新</span>' + old;
+  }
+  if (!j.processes.length) return '0 个';
+  const procs = j.processes.map(p => p.pid + '(' + p.state + ')').join(' ');
+  return '<span title="' + procs + ' 采样#' + j.processes_sample_seq + '">' + j.processes.length + ' 个</span>';
+}
+
+function renderInspector(info) {
+  const last = info.last_scan;
+  const scanText = last
+    ? ('最近一轮 #' + last.seq + ' 耗时 ' + last.duration.toFixed(3) + 's，' +
+       last.stat_reads + ' 次 stat 读取，发布 ' + last.published + ' 批')
+    : '尚无巡检轮次';
+  inspectorEl.textContent =
+    '巡检：已完成 ' + info.scan_completed + ' 轮 / 实际遍历 /proc ' + info.proc_traversals +
+    ' 次 / stat 读取 ' + info.stat_reads + ' 次' +
+    (info.scanning ? '｜正在扫描第 ' + info.scan_rounds + ' 轮' : '') +
+    '｜间隔 ' + info.scan_interval.toFixed(2) +
+    's' + (info.scan_delay ? '（人为慢扫描 ' + info.scan_delay.toFixed(2) + 's）' : '') +
+    '｜' + scanText + '｜在管作业 ' + info.active_jobs + '/' + info.tracked_jobs;
+}
+
 function render(jobs) {
   rowsEl.innerHTML = '';
   for (const j of jobs.slice().reverse()) {
     const tr = document.createElement('tr');
     const pct = j.total ? Math.min(100, j.done * 100 / j.total) : 0;
-    const procs = j.processes.map(p => p.pid + '(' + p.state + ')').join(' ');
     tr.innerHTML =
       '<td>' + j.id + '</td>' +
       '<td><span class="badge st-' + j.state + '">' + j.state_label + '</span></td>' +
@@ -83,7 +116,7 @@ function render(jobs) {
           '<span class="small">' + j.done + '/' + j.total + '</span></td>' +
       '<td>' + fmtRemaining(j) + '</td>' +
       '<td>' + j.elapsed_active.toFixed(1) + 's</td>' +
-      '<td class="small" title="' + procs + '">' + j.processes.length + ' 个</td>' +
+      '<td class="small">' + fmtProcesses(j) + '</td>' +
       '<td class="small"></td>' +
       '<td></td>';
     tr.children[6].textContent = j.message || '';
@@ -104,8 +137,9 @@ function render(jobs) {
 
 async function refresh() {
   try {
-    const r = await fetch('/api/jobs');
-    render(await r.json());
+    const [jr, ir] = await Promise.all([fetch('/api/jobs'), fetch('/api/inspector')]);
+    render(await jr.json());
+    renderInspector(await ir.json());
   } catch (e) { /* 忽略瞬时网络错误 */ }
 }
 
